@@ -73,11 +73,16 @@ func streamSeq[T any](s Streamer[T]) pipelineSeq[T] {
 	if st, ok := s.(*streamer[T]); ok {
 		seq := st.ensureFlushed().seq
 		return func(ctx context.Context, yield func(T) bool) {
-			for v := range seq.bind(ctx) {
-				if st.cancelled() || !yield(v) {
-					return
-				}
+			// A child may filter out every value, so its context must
+			// reach its source even if this adapter never sees an element.
+			if st.ctx.Done() != nil {
+				child, cancel := sectionContext(ctx, st.ctx)
+				defer cancel()
+				ctx = child
 			}
+			seq(ctx, func(v T) bool {
+				return ctx.Err() == nil && yield(v)
+			})
 		}
 	}
 	return sourceSeq(s.Seq())
@@ -389,9 +394,11 @@ func (s *streamer[T]) ensureFlushed() *streamer[T] {
 }
 
 // effectiveSeq is the sequence terminal operations iterate: any open
-// parallel section is flushed into its single-pool stage first.
+// parallel section is flushed into its single-pool stage first. Pass the
+// terminal context upstream so cancellation also stops pulling when an
+// earlier stage drops every value.
 func (s *streamer[T]) effectiveSeq() iter.Seq[T] {
-	return s.ensureFlushed().seq.bind(context.Background())
+	return s.ensureFlushed().seq.bind(s.ctx)
 }
 
 func (s *streamer[T]) wrap(newSeq pipelineSeq[T], newHint int64) *streamer[T] {
@@ -687,9 +694,10 @@ func (s *streamer[T]) Pick(start, end, interval int) Streamer[T] {
 		}
 		// Resolve negative end (last index): use sizeHint if known,
 		// otherwise materialize to find out
-		if end < 0 {
+		last := end
+		if last < 0 {
 			if s.sizeHint >= 0 {
-				end = int(s.sizeHint) - 1
+				last = int(s.sizeHint) - 1
 			} else {
 				data := materialize(s.ctx, prev.bind(ctx))
 				for i := start; i < len(data); i += interval {
@@ -700,18 +708,19 @@ func (s *streamer[T]) Pick(start, end, interval int) Streamer[T] {
 				return
 			}
 		}
-		idx := 0
+		if start > last {
+			return
+		}
+		idx, next := 0, start
 		for v := range prev.bind(ctx) {
 			if s.cancelled() {
 				return
 			}
-			if idx > end {
-				return
-			}
-			if idx >= start && (idx-start)%interval == 0 {
-				if !yield(v) {
+			if idx == next {
+				if !yield(v) || last-next < interval {
 					return
 				}
+				next += interval
 			}
 			idx++
 		}
@@ -805,7 +814,7 @@ func (s *streamer[T]) AllMatch(judge types.Judge[T]) bool {
 			return false
 		}
 	}
-	return true
+	return !s.cancelled()
 }
 
 // NonMatch implements Streamer.NonMatch; short-circuits on the first matching element.
@@ -815,7 +824,7 @@ func (s *streamer[T]) NonMatch(judge types.Judge[T]) bool {
 			return false
 		}
 	}
-	return true
+	return !s.cancelled()
 }
 
 // AnyMatch implements Streamer.AnyMatch; short-circuits on the first matching element.
