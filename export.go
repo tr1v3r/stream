@@ -88,13 +88,12 @@ type Streamer[T any] interface {
 	// re-iterable snapshot stream; ctx and parallelSize carry over.
 	Execute() Streamer[T]
 
-	// Parallel sets worker-pool concurrency for a section of stateless
-	// operations: n <= 0 keeps synchronous execution, n >= 1 runs n
-	// workers on the section's fused stages (Filter/Map/Peek chain into
-	// one pool). A mid-chain call closes the current section and opens a
-	// new one; stateful ops and type changes close sections too. Order is
-	// not preserved unless Ordered() follows. See
-	// docs/proposals/parallel-v2.md.
+	// Parallel closes the current section without changing its worker count.
+	// For n > 0, subsequent Filter/Map/Peek stages fuse into a new pool of
+	// n workers. For n <= 0, subsequent stages run synchronously until the
+	// next positive Parallel call. Stateful operations and type changes also
+	// close sections. Parallel output is unordered unless Ordered is set.
+	// See docs/proposals/parallel-v2.md.
 	Parallel(int) Streamer[T]
 	// Ordered marks the current (or next) parallel section as
 	// order-preserving: elements are index-tagged and re-sequenced at the

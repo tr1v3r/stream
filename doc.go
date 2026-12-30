@@ -70,12 +70,12 @@
 //
 // # Parallel Processing
 //
-// Parallel(n) opens a section of stateless operations that run fused on one
-// worker pool; consecutive Filter/Map/Peek inside the section compose into a
-// single stage. Sections close at stateful operations, type changes, every
-// terminal, and the next Parallel call (which opens a new section — size
-// concurrency per cost profile while sections overlap). Output is unordered
-// unless Ordered() follows:
+// Parallel(n) with n > 0 opens a section of stateless operations that run
+// fused on one worker pool. Sections close at stateful operations, type
+// changes, every terminal, and the next Parallel call. Passing zero or a
+// negative value switches subsequent operations back to synchronous execution
+// without changing the preceding section. Parallel output is unordered unless
+// Ordered() is set:
 //
 //	stream.SliceOf(data...).Parallel(4).Ordered().
 //	    Filter(f).Map(g).ToSlice() // equals serial execution element-for-element

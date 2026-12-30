@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tr1v3r/stream"
@@ -316,6 +317,118 @@ func TestParallelV2_MidChainParallelSeparatePools(t *testing.T) {
 	}
 	if p < 2 {
 		t.Fatalf("section A pool of 2 never overlapped: peak %d", p)
+	}
+}
+
+// Parallel(0) ends the current section without making its stages serial.
+func TestParallelV2_MidChainParallelZero(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Virtual time advances only when all workers block. This exposes
+		// overlapping callbacks without depending on wall-clock timings.
+		type counter struct{ active, peak int }
+		var upstream, downstream counter
+		var mu sync.Mutex
+		work := func(c *counter) {
+			mu.Lock()
+			c.active++
+			c.peak = max(c.peak, c.active)
+			mu.Unlock()
+			time.Sleep(time.Millisecond)
+			mu.Lock()
+			c.active--
+			mu.Unlock()
+		}
+
+		data := make([]int, 256) // four batches
+		for i := range data {
+			data[i] = i
+		}
+		s := stream.SliceOf(data...).Parallel(4).Filter(func(v int) bool {
+			work(&upstream)
+			return v%2 == 0
+		}).Parallel(0)
+		if upstream.peak != 0 {
+			t.Fatal("Parallel(0) evaluated the filter eagerly")
+		}
+		got := s.Map(func(v int) int {
+			work(&downstream)
+			return v + 1
+		}).ToSlice()
+		if upstream.peak != 4 || downstream.peak != 1 {
+			t.Fatalf("peak concurrency before/after Parallel(0) = %d/%d, want 4/1", upstream.peak, downstream.peak)
+		}
+		slices.Sort(got) // the upstream section is unordered
+		if len(got) != len(data)/2 {
+			t.Fatalf("got %d values, want %d", len(got), len(data)/2)
+		}
+		for i, v := range got {
+			if v != 2*i+1 {
+				t.Fatalf("got[%d] = %d, want %d", i, v, 2*i+1)
+			}
+		}
+	})
+}
+
+func TestParallelV2_CancellationAcrossSyncBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		n            int
+		ordered      bool
+		preCancelled bool
+	}{
+		{"zero", 0, false, true},
+		{"negative", -1, false, true},
+		{"orderedInFlight", 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A separate upstream context lets us stop Repeat on timeout.
+			upstream, stop := context.WithCancel(context.Background())
+			defer stop()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.preCancelled {
+				cancel()
+			}
+			s := stream.Repeat(1).WithContext(upstream).Parallel(1)
+			if tc.ordered {
+				s = s.Ordered()
+			}
+			// Neither Map nor First sees a value to check for cancellation.
+			s = s.Filter(func(int) bool {
+				cancel()
+				return false
+			}).Parallel(tc.n).WithContext(ctx).Map(func(v int) int { return v })
+
+			done := make(chan int, 1)
+			go func() { done <- s.First() }()
+			select {
+			case got := <-done:
+				if got != 0 || ctx.Err() == nil || upstream.Err() != nil {
+					t.Fatalf("First = %d, terminal err = %v, upstream err = %v", got, ctx.Err(), upstream.Err())
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("First hung after cancellation across the synchronous boundary")
+			}
+		})
+	}
+}
+
+func TestParallelV2_SyncBoundaryMatchCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	empty := func() stream.Streamer[int] {
+		return stream.SliceOf(1).Parallel(1).Filter(func(int) bool { return false }).Parallel(0).WithContext(ctx)
+	}
+	judge := func(int) bool {
+		t.Fatal("unexpected value")
+		return false
+	}
+	if !empty().AllMatch(judge) || !empty().NonMatch(judge) {
+		t.Fatal("an empty stream must satisfy both matches")
+	}
+	cancel()
+	if empty().AllMatch(judge) || empty().NonMatch(judge) {
+		t.Fatal("cancellation must not count as successful exhaustion")
 	}
 }
 

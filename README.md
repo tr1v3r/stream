@@ -264,7 +264,7 @@ stream.From2(maps.All(m)).ToSlice() // [1, 2] (order varies)
 
 ## Parallel Processing
 
-Parallelism is **section-scoped**: `Parallel(n)` opens a section of stateless operations that run fused on ONE worker pool — not one pool per operation. Consecutive `Filter`/`Map`/`Peek` inside the section compose into a single function; elements flow in 64-element batches.
+Parallelism is **section-scoped**: `Parallel(n)` with `n > 0` opens a section of stateless operations that run fused on ONE worker pool — not one pool per operation. Consecutive `Filter`/`Map`/`Peek` inside the section compose into a single function; elements flow in 64-element batches.
 
 ```go
 // one pool executes the whole Filter+Map section (4 workers)
@@ -275,7 +275,7 @@ stream.SliceOf(largeData...).
     ForEach(process)
 ```
 
-**Sections close** at stateful ops (`Sort`, `Distinct`, `Limit`, ...), type changes (`MapTo`, `Convert`, `FlatMap`), and every terminal. A mid-chain `Parallel(n)` closes the current section and opens a new one — this is how you size concurrency per cost profile while sections overlap (pipeline parallelism):
+**Sections close** at stateful ops (`Sort`, `Distinct`, `Limit`, ...), type changes (`MapTo`, `Convert`, `FlatMap`), and every terminal. A mid-chain `Parallel(n)` closes the current section. Pass `n > 0` to open another pool and size each section independently (pipeline parallelism):
 
 ```go
 // heterogeneous: 16 workers absorb IO latency, 2 suffice for CPU parsing,
@@ -295,7 +295,7 @@ stream.SliceOf(data...).Parallel(4).Ordered().
 ```
 
 `Parallel(n)` behavior:
-- `n <= 0`: synchronous (no change)
+- `n <= 0`: switch to synchronous execution for subsequent stages. For example, `Parallel(4).Filter(f).Parallel(0).Map(g)` keeps four workers for `f` and runs `g` serially. This does not restore encounter order if the upstream section was unordered.
 - `n >= 1`: n workers on the section's fused stages, unordered
 - `Ordered()`: same, but output order matches serial execution
 - Sections ignore `Parallel` for stateful stages (they materialize serially after the section closes)
