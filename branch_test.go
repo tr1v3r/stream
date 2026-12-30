@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tr1v3r/stream"
@@ -148,10 +149,21 @@ func TestBranch_CancelledBranches(t *testing.T) {
 }
 
 func TestBranch_ParallelZero(t *testing.T) {
-	// Parallel(n<=0) is a no-op returning the same stream
+	// Parallel(0) leaves an already synchronous stream unchanged.
 	got := stream.SliceOf(1, 2, 3).Parallel(0).ToSlice()
 	if !slices.Equal(got, []int{1, 2, 3}) {
 		t.Fatalf("Parallel(0) must be a no-op, got %v", got)
+	}
+}
+
+func TestBranch_ParallelNegativeBeforeFirstStage(t *testing.T) {
+	// Even without pending stages, the worker count must be reset. A
+	// synchronous Peek stops after the first value, not the first batch.
+	var calls atomic.Int32
+	got := stream.Of(1, 2, 3).Parallel(4).Parallel(-1).
+		Peek(func(int) { calls.Add(1) }).First()
+	if got != 1 || calls.Load() != 1 {
+		t.Fatalf("First = %d, Peek calls = %d, want 1 each", got, calls.Load())
 	}
 }
 

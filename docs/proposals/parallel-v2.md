@@ -42,7 +42,7 @@ Per-op pools (v1) accidentally provided two things at once: **data parallelism**
 - Homogeneous light CPU stages → fusion wins (machinery cost dominates; inter-op channels are pure overhead).
 - Heterogeneous stages (IO-heavy then CPU-light) → per-stage sizing + pipeline overlap is the right model; channel cost is negligible against IO latency.
 
-Therefore: **a mid-chain `Parallel(n)` call closes the current section and opens a new one with n workers.** The section boundary flows through a channel — which is exactly what gives adjacent sections pipeline parallelism. Consecutive stateless ops *without* an intervening `Parallel` call fuse into a single function run by one pool.
+Therefore: **a mid-chain `Parallel(n)` call closes the current section and, for positive n, opens a new one with n workers.** The section boundary flows through a channel — which is exactly what gives adjacent sections pipeline parallelism. Consecutive stateless ops *without* an intervening `Parallel` call fuse into a single function run by one pool.
 
 ```go
 // Heterogeneous: full v1 expressiveness, sections sized per cost profile,
@@ -129,8 +129,8 @@ stream.SliceOf(data...).
     Sort(cmp)               // closes section (serial materialize+sort)
 ```
 
-- `Parallel(n ≤ 0)` = no-op (v1 compat).
-- A second `Parallel(m)` mid-chain closes the current section and opens a new one with m workers (per-stage sizing preserved; see 3.0).
+- `Parallel(n ≤ 0)` leaves a synchronous stream synchronous. After a parallel section it closes that section and runs subsequent stages synchronously, without changing the upstream pool.
+- A second `Parallel(m)` with `m > 0` mid-chain closes the current section and opens a new one with m workers (per-stage sizing preserved; see 3.0).
 - `Parallel(n).Ordered()` replaces nothing in v1 (new capability).
 - `.Ordered()` without a parallel section = no-op (safe default).
 

@@ -181,7 +181,8 @@ func (p Pipeline[T]) Execute() Pipeline[T] {
 	return Wrap(p.native().Execute())
 }
 
-// Parallel opens a fused stateless section; see Streamer.Parallel for section boundaries.
+// Parallel closes the current section and selects n workers for the next
+// section, or synchronous execution for n <= 0. See Streamer.Parallel.
 func (p Pipeline[T]) Parallel(n int) Pipeline[T] {
 	return Wrap(p.native().Parallel(n))
 }

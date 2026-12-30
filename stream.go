@@ -747,23 +747,12 @@ func (s *streamer[T]) Execute() Streamer[T] {
 	return &streamer[T]{ctx: s.ctx, seq: sourceSeq(seqFromSlice(data)), sizeHint: int64(len(data)), parallelSize: s.parallelSize, ordered: s.ordered}
 }
 
-// Parallel implements Streamer.Parallel: n <= 0 is a no-op returning the
-// same stream; otherwise a mid-chain call closes the current parallel
-// section (if any) and opens a new one with n workers. Each section runs on
-// its own pool sized by its own Parallel call; adjacent sections overlap
-// because the downstream section's feeder pulls the upstream section's
-// output lazily. Sections run unordered unless Ordered() was set on the
-// stream (before or after the Parallel call — the flag carries into the
-// section). Consecutive stateless ops inside the section fuse into one pool
-// (proposal docs/proposals/parallel-v2.md).
+// Parallel closes the current section before changing the worker count.
+// Flush first so pending stages keep their own pool and ordering even when
+// subsequent operations run synchronously (n <= 0).
 func (s streamer[T]) Parallel(n int) Streamer[T] {
-	if n <= 0 {
-		return &s
-	}
-	// Close the current section if one is open: adopt the flushed pipeline
-	// (the section's output becomes the new upstream) and drop fused stages.
 	s = *s.ensureFlushed()
-	s.parallelSize = n
+	s.parallelSize = max(n, 0)
 	return &s
 }
 

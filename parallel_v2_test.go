@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tr1v3r/stream"
@@ -317,6 +318,55 @@ func TestParallelV2_MidChainParallelSeparatePools(t *testing.T) {
 	if p < 2 {
 		t.Fatalf("section A pool of 2 never overlapped: peak %d", p)
 	}
+}
+
+// Parallel(0) ends the current section without making its stages serial.
+func TestParallelV2_MidChainParallelZero(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Virtual time advances only when all workers block. This exposes
+		// overlapping callbacks without depending on wall-clock timings.
+		type counter struct{ active, peak int }
+		var upstream, downstream counter
+		var mu sync.Mutex
+		work := func(c *counter) {
+			mu.Lock()
+			c.active++
+			c.peak = max(c.peak, c.active)
+			mu.Unlock()
+			time.Sleep(time.Millisecond)
+			mu.Lock()
+			c.active--
+			mu.Unlock()
+		}
+
+		data := make([]int, 256) // four batches
+		for i := range data {
+			data[i] = i
+		}
+		s := stream.SliceOf(data...).Parallel(4).Filter(func(v int) bool {
+			work(&upstream)
+			return v%2 == 0
+		}).Parallel(0)
+		if upstream.peak != 0 {
+			t.Fatal("Parallel(0) evaluated the filter eagerly")
+		}
+		got := s.Map(func(v int) int {
+			work(&downstream)
+			return v + 1
+		}).ToSlice()
+		if upstream.peak != 4 || downstream.peak != 1 {
+			t.Fatalf("peak concurrency before/after Parallel(0) = %d/%d, want 4/1", upstream.peak, downstream.peak)
+		}
+		slices.Sort(got) // the upstream section is unordered
+		if len(got) != len(data)/2 {
+			t.Fatalf("got %d values, want %d", len(got), len(data)/2)
+		}
+		for i, v := range got {
+			if v != 2*i+1 {
+				t.Fatalf("got[%d] = %d, want %d", i, v, 2*i+1)
+			}
+		}
+	})
 }
 
 // H2 regression: an Ordered() section keeps its ordering guarantee across a

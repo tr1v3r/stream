@@ -110,7 +110,7 @@ stream.SliceOf(million...).      // seq = slices.Values, sizeHint = 1e6
 
 ### 3.2 并行路径：段融合执行器（v2）
 
-`Parallel(n)` 打开一个**并行段**：设 `parallelSize = n`，此后段内的无状态算子不再包装闭包，而是累积到 `fused func(T) (T, bool)` 字段（`thenFused` 组合：Filter 短路丢弃、Map/Peek 变换）。执行时 `flushFused` 把整段变成**单个 worker 池**的一次执行：
+`Parallel(n)` 在 `n > 0` 时打开一个**并行段**：设 `parallelSize = n`，此后段内的无状态算子不再包装闭包，而是累积到 `fused func(T) (T, bool)` 字段（`thenFused` 组合：Filter 短路丢弃、Map/Peek 变换）。执行时 `flushFused` 把整段变成**单个 worker 池**的一次执行：
 
 ```
 上游 seq ──fusedFeeder(1 goroutine, 64/批)──> in chan []T
@@ -125,7 +125,7 @@ stream.SliceOf(million...).      // seq = slices.Values, sizeHint = 1e6
 - 任何退出路径（自然结束、下游短路、ctx 取消）都 `cancel()` 后**把 out 排干**，释放阻塞在发送上的 worker；
 - worker 在取消后继续 drain `in`（丢弃元素），保证 feeder 永不永久阻塞。feeder 的取消检查在循环顶部、发送是纯阻塞 send——刻意不用 `select`+`Done`（两 case 同时就绪时 Go 随机选择，曾导致退出路径不确定）。
 
-**段边界**：`ensureFlushed()` 在不可融合的算子（有状态算子、`MapTo`/`Convert`/`FlatMap` 类型变更、终结操作 via `effectiveSeq`、下一次 `Parallel` 调用）前先物化当前段。因此 `Parallel(4).Sort(cmp)` 是"并行前置段 + 串行排序"，显式且文档化（v1 是静默忽略）。链中第二次 `Parallel(m)` 关闭旧段、开新段——相邻段经 channel 衔接，天然获得**流水线并行**（IO 段 16 worker、CPU 段 2 worker 的异构配比，见提案 3.0 与 A6 门）。
+**段边界**：`ensureFlushed()` 在不可融合的算子（有状态算子、`MapTo`/`Convert`/`FlatMap` 类型变更、终结操作 via `effectiveSeq`、下一次 `Parallel` 调用）前先物化当前段。因此 `Parallel(4).Sort(cmp)` 是"并行前置段 + 串行排序"，显式且文档化（v1 是静默忽略）。链中再次调用 `Parallel(m)` 会关闭旧段，保留旧段的 worker 数。`m <= 0` 时后续算子恢复同步执行；`m > 0` 时开启新的并行段，相邻段经 channel 衔接，天然获得**流水线并行**（IO 段 16 worker、CPU 段 2 worker 的异构配比，见提案 3.0 与 A6 门）。
 
 **错误传播**：组合子签名不携带 error；下游约定在回调内部处理错误（记日志/置空元素），ctx 取消是唯一的流级异常通道（`WithContext`）。这也是 skr 的真实写法：Map 回调里重试抓取、失败返回 nil 哨兵，ForEach 回调里跳过 nil 并记日志。
 
