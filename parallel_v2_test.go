@@ -369,6 +369,69 @@ func TestParallelV2_MidChainParallelZero(t *testing.T) {
 	})
 }
 
+func TestParallelV2_CancellationAcrossSyncBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		n            int
+		ordered      bool
+		preCancelled bool
+	}{
+		{"zero", 0, false, true},
+		{"negative", -1, false, true},
+		{"orderedInFlight", 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A separate upstream context lets us stop Repeat on timeout.
+			upstream, stop := context.WithCancel(context.Background())
+			defer stop()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.preCancelled {
+				cancel()
+			}
+			s := stream.Repeat(1).WithContext(upstream).Parallel(1)
+			if tc.ordered {
+				s = s.Ordered()
+			}
+			// Neither Map nor First sees a value to check for cancellation.
+			s = s.Filter(func(int) bool {
+				cancel()
+				return false
+			}).Parallel(tc.n).WithContext(ctx).Map(func(v int) int { return v })
+
+			done := make(chan int, 1)
+			go func() { done <- s.First() }()
+			select {
+			case got := <-done:
+				if got != 0 || ctx.Err() == nil || upstream.Err() != nil {
+					t.Fatalf("First = %d, terminal err = %v, upstream err = %v", got, ctx.Err(), upstream.Err())
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("First hung after cancellation across the synchronous boundary")
+			}
+		})
+	}
+}
+
+func TestParallelV2_SyncBoundaryMatchCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	empty := func() stream.Streamer[int] {
+		return stream.SliceOf(1).Parallel(1).Filter(func(int) bool { return false }).Parallel(0).WithContext(ctx)
+	}
+	judge := func(int) bool {
+		t.Fatal("unexpected value")
+		return false
+	}
+	if !empty().AllMatch(judge) || !empty().NonMatch(judge) {
+		t.Fatal("an empty stream must satisfy both matches")
+	}
+	cancel()
+	if empty().AllMatch(judge) || empty().NonMatch(judge) {
+		t.Fatal("cancellation must not count as successful exhaustion")
+	}
+}
+
 // H2 regression: an Ordered() section keeps its ordering guarantee across a
 // mid-chain Parallel — a Limit downstream of the second section must select
 // the encounter-order head, not whichever elements finished first.

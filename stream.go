@@ -391,7 +391,7 @@ func (s *streamer[T]) ensureFlushed() *streamer[T] {
 // effectiveSeq is the sequence terminal operations iterate: any open
 // parallel section is flushed into its single-pool stage first.
 func (s *streamer[T]) effectiveSeq() iter.Seq[T] {
-	return s.ensureFlushed().seq.bind(context.Background())
+	return s.ensureFlushed().seq.bind(s.ctx)
 }
 
 func (s *streamer[T]) wrap(newSeq pipelineSeq[T], newHint int64) *streamer[T] {
@@ -794,7 +794,7 @@ func (s *streamer[T]) AllMatch(judge types.Judge[T]) bool {
 			return false
 		}
 	}
-	return true
+	return !s.cancelled()
 }
 
 // NonMatch implements Streamer.NonMatch; short-circuits on the first matching element.
@@ -804,7 +804,7 @@ func (s *streamer[T]) NonMatch(judge types.Judge[T]) bool {
 			return false
 		}
 	}
-	return true
+	return !s.cancelled()
 }
 
 // AnyMatch implements Streamer.AnyMatch; short-circuits on the first matching element.
